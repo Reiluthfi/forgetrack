@@ -2,14 +2,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database_helper.dart';
 import '../models/workout_session_model.dart';
 import '../models/workout_template_model.dart';
+import '../services/wakelock_service.dart';
 
 class ActiveSessionState {
   final WorkoutSession? session;
   final int newlyAchievedPrCount;
+  final Map<String, List<WorkoutSet>> lastWorkoutCache;
 
   const ActiveSessionState({
     this.session,
     this.newlyAchievedPrCount = 0,
+    this.lastWorkoutCache = const {},
   });
 
   bool get hasActiveSession => session != null;
@@ -40,16 +43,38 @@ class ActiveSessionState {
     }
     return total;
   }
+
+  ActiveSessionState copyWith({
+    WorkoutSession? session,
+    int? newlyAchievedPrCount,
+    Map<String, List<WorkoutSet>>? lastWorkoutCache,
+  }) {
+    return ActiveSessionState(
+      session: session ?? this.session,
+      newlyAchievedPrCount: newlyAchievedPrCount ?? this.newlyAchievedPrCount,
+      lastWorkoutCache: lastWorkoutCache ?? this.lastWorkoutCache,
+    );
+  }
 }
 
 class ActiveSessionNotifier extends AsyncNotifier<ActiveSessionState> {
   @override
   Future<ActiveSessionState> build() async {
-    final active = await DatabaseHelper.instance.getActiveSession();
-    return ActiveSessionState(session: active);
+    final db = DatabaseHelper.instance;
+    final active = await db.getActiveSession();
+    final Map<String, List<WorkoutSet>> cache = {};
+
+    if (active != null) {
+      await WakelockService.enable();
+      for (final ex in active.exercises) {
+        cache[ex.exerciseName] = await db.getLastWorkoutSets(ex.exerciseName);
+      }
+    }
+    return ActiveSessionState(session: active, lastWorkoutCache: cache);
   }
 
   Future<void> startEmptyWorkout({String name = 'Quick Workout'}) async {
+    await WakelockService.enable();
     final newSession = WorkoutSession(
       name: name,
       startedAt: DateTime.now(),
@@ -60,13 +85,16 @@ class ActiveSessionNotifier extends AsyncNotifier<ActiveSessionState> {
   }
 
   Future<void> startFromTemplate(WorkoutTemplate template) async {
+    await WakelockService.enable();
     final db = DatabaseHelper.instance;
     final List<SessionExercise> sessionExercises = [];
+    final Map<String, List<WorkoutSet>> cache = {};
 
     for (int i = 0; i < template.exercises.length; i++) {
       final tex = template.exercises[i];
       final savedNote = await db.getPinnedNote(tex.exerciseName);
       final lastSets = await db.getLastWorkoutSets(tex.exerciseName);
+      cache[tex.exerciseName] = lastSets;
 
       final List<WorkoutSet> initialSets = List.generate(tex.targetSets, (idx) {
         final prev = idx < lastSets.length ? lastSets[idx] : null;
@@ -104,11 +132,124 @@ class ActiveSessionNotifier extends AsyncNotifier<ActiveSessionState> {
     );
 
     final saved = await db.persistSession(newSession);
-    state = AsyncData(ActiveSessionState(session: saved));
+    state = AsyncData(ActiveSessionState(
+      session: saved,
+      lastWorkoutCache: cache,
+    ));
+  }
+
+  Future<void> addExerciseToSession({
+    required String exerciseName,
+    required String muscleGroup,
+    int? equipmentId,
+    int restSeconds = 90,
+    bool isUnilateral = false,
+    String? supersetGroup,
+  }) async {
+    final currentState = state.value;
+    final current = currentState?.session;
+    if (current == null) return;
+
+    final db = DatabaseHelper.instance;
+    final savedNote = await db.getPinnedNote(exerciseName);
+    final lastSets = await db.getLastWorkoutSets(exerciseName);
+
+    final initialSets = lastSets.isNotEmpty
+        ? lastSets
+            .asMap()
+            .entries
+            .map((e) => WorkoutSet(
+                  sessionExerciseId: 0,
+                  setNumber: e.key + 1,
+                  weightKg: e.value.weightKg,
+                  reps: e.value.reps,
+                  rpe: e.value.rpe,
+                ))
+            .toList()
+        : [
+            const WorkoutSet(
+              sessionExerciseId: 0,
+              setNumber: 1,
+              weightKg: 20.0,
+              reps: 10,
+            ),
+          ];
+
+    final newEx = SessionExercise(
+      sessionId: current.id ?? 0,
+      exerciseName: exerciseName.trim(),
+      muscleGroup: muscleGroup,
+      equipmentId: equipmentId,
+      restSeconds: restSeconds,
+      isUnilateral: isUnilateral,
+      supersetGroup: supersetGroup,
+      pinnedNote: savedNote,
+      sortOrder: current.exercises.length,
+      sets: initialSets,
+    );
+
+    final updatedExercises = [...current.exercises, newEx];
+    final saved = await db.persistSession(
+      current.copyWith(exercises: updatedExercises),
+    );
+
+    final nextCache = Map<String, List<WorkoutSet>>.from(
+      currentState?.lastWorkoutCache ?? {},
+    )..[exerciseName.trim()] = lastSets;
+
+    state = AsyncData(ActiveSessionState(
+      session: saved,
+      newlyAchievedPrCount: currentState?.newlyAchievedPrCount ?? 0,
+      lastWorkoutCache: nextCache,
+    ));
+  }
+
+  Future<void> removeExercise(int exerciseIndex) async {
+    final currentState = state.value;
+    final current = currentState?.session;
+    if (current == null) return;
+
+    final updatedExercises = [...current.exercises]..removeAt(exerciseIndex);
+    final saved = await DatabaseHelper.instance.persistSession(
+      current.copyWith(exercises: updatedExercises),
+    );
+    state = AsyncData(currentState!.copyWith(session: saved));
+  }
+
+  Future<void> toggleUnilateral(int exerciseIndex) async {
+    final currentState = state.value;
+    final current = currentState?.session;
+    if (current == null) return;
+
+    final ex = current.exercises[exerciseIndex];
+    final updatedExercises = [...current.exercises];
+    updatedExercises[exerciseIndex] =
+        ex.copyWith(isUnilateral: !ex.isUnilateral);
+
+    final saved = await DatabaseHelper.instance.persistSession(
+      current.copyWith(exercises: updatedExercises),
+    );
+    state = AsyncData(currentState!.copyWith(session: saved));
+  }
+
+  Future<void> updateExerciseEquipment(int exerciseIndex, int? equipmentId) async {
+    final currentState = state.value;
+    final current = currentState?.session;
+    if (current == null) return;
+
+    final ex = current.exercises[exerciseIndex];
+    final updatedExercises = [...current.exercises];
+    updatedExercises[exerciseIndex] = ex.copyWith(equipmentId: equipmentId);
+
+    final saved = await DatabaseHelper.instance.persistSession(
+      current.copyWith(exercises: updatedExercises),
+    );
+    state = AsyncData(currentState!.copyWith(session: saved));
   }
 
   Future<void> updatePinnedNote(int exerciseIndex, String note) async {
-    final current = state.valueOrNull?.session;
+    final currentState = state.value;
+    final current = currentState?.session;
     if (current == null) return;
 
     final targetEx = current.exercises[exerciseIndex];
@@ -120,16 +261,133 @@ class ActiveSessionNotifier extends AsyncNotifier<ActiveSessionState> {
     final saved = await DatabaseHelper.instance.persistSession(
       current.copyWith(exercises: updatedExercises),
     );
-    state = AsyncData(ActiveSessionState(
-      session: saved,
-      newlyAchievedPrCount: state.valueOrNull?.newlyAchievedPrCount ?? 0,
-    ));
+    state = AsyncData(currentState!.copyWith(session: saved));
   }
 
-  /// Toggle status Done pada set dan jalankan Real-Time 1RM & PR Engine
-  Future<bool> toggleSetCompletion(int exerciseIndex, int setIndex) async {
-    final current = state.valueOrNull?.session;
-    if (current == null) return false;
+  Future<void> copyLastWorkoutForExercise(int exerciseIndex) async {
+    final currentState = state.value;
+    final current = currentState?.session;
+    if (current == null) return;
+
+    final ex = current.exercises[exerciseIndex];
+    final lastSets = currentState?.lastWorkoutCache[ex.exerciseName] ?? [];
+    if (lastSets.isEmpty) return;
+
+    final copiedSets = lastSets
+        .asMap()
+        .entries
+        .map((e) => WorkoutSet(
+              sessionExerciseId: ex.id ?? 0,
+              setNumber: e.key + 1,
+              weightKg: e.value.weightKg,
+              reps: e.value.reps,
+              rpe: e.value.rpe,
+              setType: e.value.setType,
+              isCompleted: false,
+            ))
+        .toList();
+
+    final updatedExercises = [...current.exercises];
+    updatedExercises[exerciseIndex] = ex.copyWith(sets: copiedSets);
+
+    final saved = await DatabaseHelper.instance.persistSession(
+      current.copyWith(exercises: updatedExercises),
+    );
+    state = AsyncData(currentState!.copyWith(session: saved));
+  }
+
+  Future<void> addSet(int exerciseIndex) async {
+    final currentState = state.value;
+    final current = currentState?.session;
+    if (current == null) return;
+
+    final ex = current.exercises[exerciseIndex];
+    final last = ex.sets.isNotEmpty ? ex.sets.last : null;
+
+    final newSet = WorkoutSet(
+      sessionExerciseId: ex.id ?? 0,
+      setNumber: ex.sets.length + 1,
+      weightKg: last?.weightKg ?? 20.0,
+      reps: last?.reps ?? 10,
+      rpe: last?.rpe,
+      setType: 'Working',
+    );
+
+    final updatedExercises = [...current.exercises];
+    updatedExercises[exerciseIndex] = ex.copyWith(sets: [...ex.sets, newSet]);
+
+    final saved = await DatabaseHelper.instance.persistSession(
+      current.copyWith(exercises: updatedExercises),
+    );
+    state = AsyncData(currentState!.copyWith(session: saved));
+  }
+
+  Future<void> removeSet(int exerciseIndex, int setIndex) async {
+    final currentState = state.value;
+    final current = currentState?.session;
+    if (current == null) return;
+
+    final ex = current.exercises[exerciseIndex];
+    final updatedSets = [...ex.sets]..removeAt(setIndex);
+
+    final updatedExercises = [...current.exercises];
+    updatedExercises[exerciseIndex] = ex.copyWith(sets: updatedSets);
+
+    final saved = await DatabaseHelper.instance.persistSession(
+      current.copyWith(exercises: updatedExercises),
+    );
+    state = AsyncData(currentState!.copyWith(session: saved));
+  }
+
+  Future<void> updateSetValues(
+    int exerciseIndex,
+    int setIndex, {
+    double? weightKg,
+    int? reps,
+    double? rpe,
+    String? setType,
+  }) async {
+    final currentState = state.value;
+    final current = currentState?.session;
+    if (current == null) return;
+
+    final ex = current.exercises[exerciseIndex];
+    final st = ex.sets[setIndex];
+
+    final nextWeight = weightKg ?? st.weightKg;
+    final nextReps = reps ?? st.reps;
+    final est1Rm = st.isCompleted
+        ? WorkoutSet.calculate1RM(nextWeight, nextReps)
+        : st.estimated1Rm;
+
+    final updatedSets = [...ex.sets];
+    updatedSets[setIndex] = st.copyWith(
+      weightKg: nextWeight,
+      reps: nextReps,
+      rpe: rpe ?? st.rpe,
+      setType: setType ?? st.setType,
+      estimated1Rm: est1Rm,
+    );
+
+    final updatedExercises = [...current.exercises];
+    updatedExercises[exerciseIndex] = ex.copyWith(sets: updatedSets);
+
+    final saved = await DatabaseHelper.instance.persistSession(
+      current.copyWith(exercises: updatedExercises),
+    );
+    state = AsyncData(currentState!.copyWith(session: saved));
+  }
+
+  /// Toggle status Done pada set, jalankan PR Engine, & tentukan apakah Rest Timer harus jalan
+  Future<({bool isNewPr, bool shouldStartRestTimer})> toggleSetCompletion(
+    int exerciseIndex,
+    int setIndex,
+  ) async {
+    final currentState = state.value;
+    final current = currentState?.session;
+    if (current == null) {
+      return (isNewPr: false, shouldStartRestTimer: false);
+    }
 
     final ex = current.exercises[exerciseIndex];
     final st = ex.sets[setIndex];
@@ -165,20 +423,37 @@ class ActiveSessionNotifier extends AsyncNotifier<ActiveSessionState> {
       current.copyWith(exercises: updatedExercises),
     );
 
-    final prevPrs = state.valueOrNull?.newlyAchievedPrCount ?? 0;
-    state = AsyncData(ActiveSessionState(
+    final prevPrs = currentState?.newlyAchievedPrCount ?? 0;
+    state = AsyncData(currentState!.copyWith(
       session: saved,
       newlyAchievedPrCount: achievedNewPr ? prevPrs + 1 : prevPrs,
     ));
 
-    return achievedNewPr;
+    // Aturan Superset SPEC.md: Rest Timer hanya otomatis jalan jika bukan superset,
+    // ATAU merupakan latihan terakhir pada grup superset tersebut.
+    bool shouldRest = false;
+    if (nextCompleted && ex.restSeconds > 0) {
+      if (ex.supersetGroup == null || ex.supersetGroup!.isEmpty) {
+        shouldRest = true;
+      } else {
+        final isLastInSuperset = exerciseIndex == current.exercises.length - 1 ||
+            current.exercises[exerciseIndex + 1].supersetGroup !=
+                ex.supersetGroup;
+        shouldRest = isLastInSuperset;
+      }
+    }
+
+    return (isNewPr: achievedNewPr, shouldStartRestTimer: shouldRest);
   }
 
   Future<WorkoutSession?> completeWorkout(int elapsedSeconds) async {
-    final current = state.valueOrNull?.session;
+    final currentState = state.value;
+    final current = currentState?.session;
     if (current == null) return null;
 
-    final volume = state.valueOrNull?.liveTotalVolumeKg ?? 0.0;
+    await WakelockService.disable();
+
+    final volume = currentState?.liveTotalVolumeKg ?? 0.0;
     final completedSession = current.copyWith(
       completedAt: DateTime.now(),
       durationSeconds: elapsedSeconds,
@@ -186,7 +461,8 @@ class ActiveSessionNotifier extends AsyncNotifier<ActiveSessionState> {
       isActive: false,
     );
 
-    final saved = await DatabaseHelper.instance.persistSession(completedSession);
+    final saved =
+        await DatabaseHelper.instance.persistSession(completedSession);
     await DatabaseHelper.instance.syncTargetsAfterWorkout(saved);
 
     state = const AsyncData(ActiveSessionState(session: null));
@@ -194,7 +470,8 @@ class ActiveSessionNotifier extends AsyncNotifier<ActiveSessionState> {
   }
 
   Future<void> discardActiveWorkout() async {
-    final current = state.valueOrNull?.session;
+    await WakelockService.disable();
+    final current = state.value?.session;
     if (current?.id != null) {
       await DatabaseHelper.instance.deleteSession(current!.id!);
     }
