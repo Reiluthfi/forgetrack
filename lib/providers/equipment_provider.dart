@@ -42,6 +42,8 @@ class EquipmentState {
 }
 
 class EquipmentNotifier extends AsyncNotifier<EquipmentState> {
+  Future<void> refresh() async { ref.invalidateSelf(); await future; }
+
   @override
   Future<EquipmentState> build() async {
     return _load();

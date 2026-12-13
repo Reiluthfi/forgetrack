@@ -3,6 +3,8 @@ import '../database/database_helper.dart';
 import '../models/workout_template_model.dart';
 
 class TemplateNotifier extends AsyncNotifier<List<WorkoutTemplate>> {
+  Future<void> refresh() async { ref.invalidateSelf(); await future; }
+
   @override
   Future<List<WorkoutTemplate>> build() async {
     return DatabaseHelper.instance.getAllTemplates();

@@ -1,9 +1,20 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import '../database/database_helper.dart';
 import '../models/workout_session_model.dart';
+import '../providers/body_metric_provider.dart';
+import '../providers/equipment_provider.dart';
 import '../providers/history_provider.dart';
+import '../providers/target_provider.dart';
+import '../providers/template_provider.dart';
 import '../theme/app_theme.dart';
 
 class HistoryScreen extends ConsumerWidget {
@@ -49,13 +60,416 @@ class HistoryScreen extends ConsumerWidget {
   String _fmtNum(double v) =>
       v % 1 == 0 ? v.toInt().toString() : v.toStringAsFixed(1);
 
+  /// Membuat format teks bersih siap copy-paste untuk 1 sesi atau banyak sesi
+  String _buildCopyableLogText(List<WorkoutSession> sessions) {
+    final buffer = StringBuffer();
+    buffer.writeln('=== GYM TRACKER WORKOUT LOG ===');
+    buffer.writeln();
+
+    for (final session in sessions) {
+      final dt = session.completedAt ?? session.startedAt;
+      buffer.writeln('[${session.name}]');
+      buffer.writeln(
+          'Tanggal : ${_formatDayHeader(dt)} (${DateFormat('HH:mm').format(dt)})');
+      buffer.writeln(
+          'Durasi  : ${_formatDuration(session.durationSeconds)} | Total Volume: ${_fmtNum(session.totalVolumeKg)} kg');
+      buffer.writeln('----------------------------------------');
+
+      for (final ex in session.exercises) {
+        final ssTag = (ex.supersetGroup != null && ex.supersetGroup!.isNotEmpty)
+            ? '[${ex.supersetGroup}] '
+            : '';
+        final uniTag = ex.isUnilateral ? ' (Unilateral x2)' : '';
+        buffer.writeln('* $ssTag${ex.exerciseName} (${ex.muscleGroup})$uniTag');
+
+        for (int i = 0; i < ex.sets.length; i++) {
+          final st = ex.sets[i];
+          final status = st.isCompleted ? 'v' : ' ';
+          final typeTag = st.setType != 'Working' ? ' [${st.setType}]' : '';
+          final prTag = st.isPr ? ' [NEW PR!]' : '';
+          final rmTag = st.estimated1Rm > 0
+              ? ' (1RM ~${_fmtNum(st.estimated1Rm)} kg)'
+              : '';
+          buffer.writeln(
+              '  [$status] Set ${i + 1}: ${_fmtNum(st.weightKg)} kg x ${st.reps} reps$typeTag$rmTag$prTag');
+        }
+      }
+      buffer.writeln();
+    }
+
+    return buffer.toString().trim();
+  }
+
+  Future<void> _copySessionsToClipboard(
+    BuildContext context,
+    List<WorkoutSession> sessions, {
+    String label = 'Log latihan',
+  }) async {
+    if (sessions.isEmpty) return;
+    final text = _buildCopyableLogText(sessions);
+    await Clipboard.setData(ClipboardData(text: text));
+    HapticFeedback.mediumImpact();
+
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.accentCyan,
+          content: Text(
+            '$label disalin ke clipboard (siap paste)!',
+            style: const TextStyle(
+                color: Colors.black, fontWeight: FontWeight.bold),
+          ),
+        ),
+      );
+    }
+  }
+
+  /// Membuat dan menyimpan laporan PDF dari daftar sesi latihan
+  Future<void> _exportSessionsToPdf(
+    BuildContext context,
+    List<WorkoutSession> sessions, {
+    String? customPrefix,
+  }) async {
+    if (sessions.isEmpty) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Tidak ada riwayat latihan untuk diekspor ke PDF.')),
+        );
+      }
+      return;
+    }
+
+    try {
+      HapticFeedback.mediumImpact();
+      final pdf = pw.Document();
+
+      pdf.addPage(
+        pw.MultiPage(
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.all(28),
+          build: (pw.Context pdfCtx) {
+            final widgets = <pw.Widget>[
+              pw.Text(
+                'GYM TRACKER - WORKOUT LOG REPORT',
+                style: pw.TextStyle(
+                  fontSize: 18,
+                  fontWeight: pw.FontWeight.bold,
+                ),
+              ),
+              pw.SizedBox(height: 4),
+              pw.Text(
+                'Diekspor pada: ${DateFormat('dd MMM yyyy, HH:mm').format(DateTime.now())} | Total Sesi: ${sessions.length}',
+                style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
+              ),
+              pw.Divider(thickness: 1.5),
+              pw.SizedBox(height: 8),
+            ];
+
+            for (final session in sessions) {
+              final dt = session.completedAt ?? session.startedAt;
+              widgets.add(
+                pw.Container(
+                  margin: const pw.EdgeInsets.only(bottom: 14),
+                  padding: const pw.EdgeInsets.all(10),
+                  decoration: pw.BoxDecoration(
+                    border: pw.Border.all(color: PdfColors.grey400),
+                    borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
+                  ),
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Row(
+                        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                        children: [
+                          pw.Text(
+                            session.name,
+                            style: pw.TextStyle(
+                              fontSize: 13,
+                              fontWeight: pw.FontWeight.bold,
+                            ),
+                          ),
+                          pw.Text(
+                            '${_formatDayHeader(dt)} (${DateFormat('HH:mm').format(dt)})',
+                            style: const pw.TextStyle(
+                                fontSize: 10, color: PdfColors.grey700),
+                          ),
+                        ],
+                      ),
+                      pw.SizedBox(height: 3),
+                      pw.Text(
+                        'Durasi: ${_formatDuration(session.durationSeconds)}   |   Total Volume: ${_fmtNum(session.totalVolumeKg)} kg',
+                        style: pw.TextStyle(
+                          fontSize: 10,
+                          fontWeight: pw.FontWeight.bold,
+                          color: PdfColors.blueGrey800,
+                        ),
+                      ),
+                      pw.Divider(color: PdfColors.grey300),
+                      ...session.exercises.map((ex) {
+                        final ssTag = (ex.supersetGroup != null &&
+                                ex.supersetGroup!.isNotEmpty)
+                            ? '[${ex.supersetGroup}] '
+                            : '';
+                        final uniTag =
+                            ex.isUnilateral ? ' (Unilateral x2)' : '';
+                        return pw.Padding(
+                          padding: const pw.EdgeInsets.only(bottom: 6),
+                          child: pw.Column(
+                            crossAxisAlignment: pw.CrossAxisAlignment.start,
+                            children: [
+                              pw.Text(
+                                '$ssTag${ex.exerciseName} (${ex.muscleGroup})$uniTag',
+                                style: pw.TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: pw.FontWeight.bold,
+                                ),
+                              ),
+                              pw.SizedBox(height: 2),
+                              ...ex.sets.asMap().entries.map((entry) {
+                                final sNum = entry.key + 1;
+                                final st = entry.value;
+                                final status = st.isCompleted ? 'Selesai' : 'Skip';
+                                final prText = st.isPr ? '  [PR]' : '';
+                                final rmText = st.estimated1Rm > 0
+                                    ? '  (1RM ~${_fmtNum(st.estimated1Rm)} kg)'
+                                    : '';
+                                return pw.Text(
+                                  '   Set $sNum: ${_fmtNum(st.weightKg)} kg x ${st.reps} reps  ($status)$rmText$prText',
+                                  style: const pw.TextStyle(fontSize: 10),
+                                );
+                              }),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            return widgets;
+          },
+        ),
+      );
+
+      final pdfBytes = await pdf.save();
+      final stamp = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
+      final prefix = customPrefix ?? 'gym_tracker_history';
+      final fileName = '${prefix}_$stamp.pdf';
+
+      final savedPath = await FilePicker.platform.saveFile(
+        dialogTitle: 'Simpan Laporan PDF Workout',
+        fileName: fileName,
+        type: FileType.custom,
+        allowedExtensions: ['pdf'],
+        bytes: pdfBytes,
+      );
+
+      if (savedPath != null && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.accentGreen,
+            content: Text(
+              'PDF berhasil disimpan: $fileName',
+              style: const TextStyle(
+                  color: Colors.black, fontWeight: FontWeight.bold),
+            ),
+          ),
+        );
+      } else {
+        final dir = await getApplicationDocumentsDirectory();
+        final fallbackFile = File('${dir.path}/$fileName');
+        await fallbackFile.writeAsBytes(pdfBytes);
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal membuat PDF: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _exportJsonBackup(BuildContext context) async {
+    try {
+      HapticFeedback.mediumImpact();
+      final jsonStr = await DatabaseHelper.instance.exportDatabaseToJson();
+      final bytes = Uint8List.fromList(utf8.encode(jsonStr));
+      final stamp = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
+      final fileName = 'gym_tracker_backup_$stamp.json';
+
+      final savedPath = await FilePicker.platform.saveFile(
+        dialogTitle: 'Simpan Backup JSON Gym Tracker',
+        fileName: fileName,
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+        bytes: bytes,
+      );
+
+      if (savedPath != null && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.accentGreen,
+            content: Text(
+              'Backup JSON disimpan: $fileName',
+              style: const TextStyle(
+                  color: Colors.black, fontWeight: FontWeight.bold),
+            ),
+          ),
+        );
+      } else {
+        final dir = await getApplicationDocumentsDirectory();
+        final fallbackFile = File('${dir.path}/$fileName');
+        await fallbackFile.writeAsString(jsonStr);
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal ekspor backup JSON: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _importJsonBackup(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+        withData: true,
+      );
+
+      if (result == null || result.files.isEmpty) return;
+
+      final file = result.files.first;
+      String jsonContent;
+      if (file.bytes != null) {
+        jsonContent = utf8.decode(file.bytes!);
+      } else if (file.path != null) {
+        jsonContent = await File(file.path!).readAsString();
+      } else {
+        return;
+      }
+
+      if (!context.mounted) return;
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: AppTheme.surface,
+          title: const Text('Restore Backup JSON?'),
+          content: const Text(
+            'Seluruh data saat ini akan diganti dengan data dari file backup JSON yang dipilih. Lanjutkan?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Restore Sekarang'),
+            ),
+          ],
+        ),
+      );
+
+      if (confirm != true) return;
+
+      HapticFeedback.heavyImpact();
+      await DatabaseHelper.instance.importDatabaseFromJson(jsonContent);
+
+      await ref.read(equipmentProvider.notifier).refresh();
+      await ref.read(templateProvider.notifier).refresh();
+      await ref.read(historyProvider.notifier).refresh();
+      await ref.read(targetProvider.notifier).refresh();
+      await ref.read(bodyMetricProvider.notifier).refresh();
+
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: AppTheme.accentGreen,
+            content: Text(
+              'Restore data JSON berhasil!',
+              style:
+                  TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('File backup tidak valid: $e')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final historyAsync = ref.watch(historyProvider);
+    final currentSessions = historyAsync.value ?? const <WorkoutSession>[];
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Workout History'),
+        actions: [
+          IconButton(
+            tooltip: 'Copy Semua Log (Teks)',
+            icon: const Icon(Icons.copy_all_rounded, color: Colors.white70),
+            onPressed: () => _copySessionsToClipboard(
+              context,
+              currentSessions,
+              label: 'Seluruh log latihan',
+            ),
+          ),
+          IconButton(
+            tooltip: 'Export PDF',
+            icon: const Icon(Icons.picture_as_pdf_rounded,
+                color: AppTheme.accentAmber),
+            onPressed: () => _exportSessionsToPdf(context, currentSessions),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'Backup & Restore JSON',
+            icon: const Icon(Icons.settings_backup_restore_rounded,
+                color: AppTheme.accentCyan),
+            onSelected: (val) {
+              if (val == 'export_json') {
+                _exportJsonBackup(context);
+              } else if (val == 'import_json') {
+                _importJsonBackup(context, ref);
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'export_json',
+                child: Row(
+                  children: [
+                    Icon(Icons.upload_file_rounded,
+                        size: 18, color: AppTheme.accentCyan),
+                    SizedBox(width: 10),
+                    Text('Export Backup JSON'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'import_json',
+                child: Row(
+                  children: [
+                    Icon(Icons.download_rounded,
+                        size: 18, color: AppTheme.accentGreen),
+                    SizedBox(width: 10),
+                    Text('Import / Restore JSON'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
       body: historyAsync.when(
         loading: () => const Center(child: CircularProgressIndicator()),
@@ -78,7 +492,7 @@ class HistoryScreen extends ConsumerWidget {
                     ),
                     SizedBox(height: 6),
                     Text(
-                      'Selesaikan sesi latihan pertama Anda di tab Workout untuk melihat log harian di sini.',
+                      'Selesaikan sesi latihan pertama Anda di tab Workout atau restore dari file JSON di menu pojok kanan atas.',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: Colors.white54),
                     ),
@@ -88,7 +502,6 @@ class HistoryScreen extends ConsumerWidget {
             );
           }
 
-          // Kelompokkan sesi berdasarkan tanggal (YYYY-MM-DD)
           final Map<String, List<WorkoutSession>> groupedByDay = {};
           for (final s in sessions) {
             final dt = s.completedAt ?? s.startedAt;
@@ -112,7 +525,6 @@ class HistoryScreen extends ConsumerWidget {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Header Hari & Tanggal
                   Padding(
                     padding: const EdgeInsets.only(top: 8, bottom: 8),
                     child: Row(
@@ -133,19 +545,35 @@ class HistoryScreen extends ConsumerWidget {
                             ),
                           ],
                         ),
-                        Text(
-                          '${daySessions.length} sesi \u2022 ${_fmtNum(dailyTotalVolume)} kg',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: Colors.white60,
-                            fontWeight: FontWeight.w600,
-                          ),
+                        Row(
+                          children: [
+                            Text(
+                              '${daySessions.length} sesi \u2022 ${_fmtNum(dailyTotalVolume)} kg',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Colors.white60,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: () => _copySessionsToClipboard(
+                                context,
+                                daySessions,
+                                label: 'Log ${_formatDayHeader(sampleDate)}',
+                              ),
+                              child: const Padding(
+                                padding: EdgeInsets.all(4),
+                                child: Icon(Icons.copy_rounded,
+                                    size: 16, color: Colors.white54),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
                   ),
-
-                  // Kartu Sesi dalam Hari Tersebut
                   ...daySessions.map((session) {
                     final timeStr = DateFormat('HH:mm')
                         .format(session.completedAt ?? session.startedAt);
@@ -179,6 +607,7 @@ class HistoryScreen extends ConsumerWidget {
                                   ),
                                   if (prCount > 0)
                                     Container(
+                                      margin: const EdgeInsets.only(right: 6),
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 8, vertical: 3),
                                       decoration: BoxDecoration(
@@ -195,9 +624,20 @@ class HistoryScreen extends ConsumerWidget {
                                         ),
                                       ),
                                     ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: 'Copy Teks Sesi Ini',
+                                    icon: const Icon(Icons.copy_rounded,
+                                        size: 18, color: AppTheme.accentCyan),
+                                    onPressed: () => _copySessionsToClipboard(
+                                      context,
+                                      [session],
+                                      label: 'Log "${session.name}"',
+                                    ),
+                                  ),
                                 ],
                               ),
-                              const SizedBox(height: 6),
+                              const SizedBox(height: 4),
                               Text(
                                 'Pukul $timeStr \u2022 Durasi ${_formatDuration(session.durationSeconds)} \u2022 Tonase ${_fmtNum(session.totalVolumeKg)} kg',
                                 style: const TextStyle(
@@ -206,7 +646,6 @@ class HistoryScreen extends ConsumerWidget {
                                 ),
                               ),
                               const Divider(height: 18, color: Colors.white12),
-                              // Ringkasan gerakan apa saja yang dilakukan pada hari tersebut
                               ...session.exercises.map((ex) {
                                 final doneSets = ex.sets
                                     .where((st) => st.isCompleted)
@@ -248,7 +687,7 @@ class HistoryScreen extends ConsumerWidget {
                                 mainAxisAlignment: MainAxisAlignment.end,
                                 children: [
                                   Text(
-                                    'Tap untuk rincian set',
+                                    'Tap untuk rincian & export PDF sesi',
                                     style: TextStyle(
                                       fontSize: 11,
                                       color: AppTheme.accentCyan,
@@ -324,6 +763,26 @@ class HistoryScreen extends ConsumerWidget {
                               fontSize: 13, color: AppTheme.accentCyan),
                         ),
                       ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Copy Teks Log',
+                    icon: const Icon(Icons.copy_rounded,
+                        color: AppTheme.accentCyan),
+                    onPressed: () => _copySessionsToClipboard(
+                      context,
+                      [session],
+                      label: 'Log "${session.name}"',
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Export PDF Sesi Ini',
+                    icon: const Icon(Icons.picture_as_pdf_rounded,
+                        color: AppTheme.accentAmber),
+                    onPressed: () => _exportSessionsToPdf(
+                      context,
+                      [session],
+                      customPrefix: 'workout_${session.name.replaceAll(' ', '_').toLowerCase()}',
                     ),
                   ),
                   if (session.id != null)

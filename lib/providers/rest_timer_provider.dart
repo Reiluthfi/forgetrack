@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/notification_service.dart';
 
@@ -9,6 +10,7 @@ class RestTimerState {
   final int remainingSeconds;
   final int totalSeconds;
   final String? exerciseName;
+  final DateTime? targetEndTime;
 
   const RestTimerState({
     this.isRunning = false,
@@ -16,6 +18,7 @@ class RestTimerState {
     this.remainingSeconds = 0,
     this.totalSeconds = 90,
     this.exerciseName,
+    this.targetEndTime,
   });
 
   double get progress {
@@ -29,6 +32,7 @@ class RestTimerState {
     int? remainingSeconds,
     int? totalSeconds,
     String? exerciseName,
+    DateTime? targetEndTime,
   }) {
     return RestTimerState(
       isRunning: isRunning ?? this.isRunning,
@@ -36,24 +40,51 @@ class RestTimerState {
       remainingSeconds: remainingSeconds ?? this.remainingSeconds,
       totalSeconds: totalSeconds ?? this.totalSeconds,
       exerciseName: exerciseName ?? this.exerciseName,
+      targetEndTime: targetEndTime ?? this.targetEndTime,
     );
   }
 }
 
-class RestTimerNotifier extends Notifier<RestTimerState> {
+class RestTimerNotifier extends Notifier<RestTimerState>
+    with WidgetsBindingObserver {
   Timer? _ticker;
 
   @override
   RestTimerState build() {
+    WidgetsBinding.instance.addObserver(this);
     ref.onDispose(() {
+      WidgetsBinding.instance.removeObserver(this);
       _ticker?.cancel();
     });
     return const RestTimerState();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _syncWithRealClock();
+    }
+  }
+
+  void _syncWithRealClock() {
+    if (!state.isRunning || state.isPaused || state.targetEndTime == null) {
+      return;
+    }
+    final diff = state.targetEndTime!.difference(DateTime.now()).inSeconds;
+    if (diff <= 0) {
+      _ticker?.cancel();
+      HapticFeedback.heavyImpact();
+      state = const RestTimerState();
+    } else {
+      state = state.copyWith(remainingSeconds: diff);
+    }
+  }
+
   void startTimer({required int seconds, required String exerciseName}) {
     if (seconds <= 0) return;
     _ticker?.cancel();
+
+    final endTime = DateTime.now().add(Duration(seconds: seconds));
 
     state = RestTimerState(
       isRunning: true,
@@ -61,6 +92,7 @@ class RestTimerNotifier extends Notifier<RestTimerState> {
       remainingSeconds: seconds,
       totalSeconds: seconds,
       exerciseName: exerciseName,
+      targetEndTime: endTime,
     );
 
     NotificationService.instance.scheduleRestTimerAlarm(
@@ -74,14 +106,22 @@ class RestTimerNotifier extends Notifier<RestTimerState> {
   void _startTicker() {
     _ticker?.cancel();
     _ticker = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!state.isRunning || state.isPaused) return;
+      if (!state.isRunning || state.isPaused || state.targetEndTime == null) {
+        return;
+      }
 
-      if (state.remainingSeconds <= 1) {
+      final remaining =
+          state.targetEndTime!.difference(DateTime.now()).inSeconds;
+      if (remaining <= 0) {
         timer.cancel();
         HapticFeedback.heavyImpact();
+        if (state.exerciseName != null) {
+          NotificationService.instance
+              .showImmediateRestFinished(exerciseName: state.exerciseName!);
+        }
         state = const RestTimerState();
       } else {
-        state = state.copyWith(remainingSeconds: state.remainingSeconds - 1);
+        state = state.copyWith(remainingSeconds: remaining);
       }
     });
   }
@@ -91,11 +131,13 @@ class RestTimerNotifier extends Notifier<RestTimerState> {
     final nextRemaining = (state.remainingSeconds + deltaSeconds).clamp(1, 3600);
     final nextTotal =
         nextRemaining > state.totalSeconds ? nextRemaining : state.totalSeconds;
+    final nextEnd = DateTime.now().add(Duration(seconds: nextRemaining));
 
     HapticFeedback.selectionClick();
     state = state.copyWith(
       remainingSeconds: nextRemaining,
       totalSeconds: nextTotal,
+      targetEndTime: nextEnd,
     );
 
     if (!state.isPaused && state.exerciseName != null) {
@@ -110,15 +152,22 @@ class RestTimerNotifier extends Notifier<RestTimerState> {
     if (!state.isRunning) return;
     HapticFeedback.selectionClick();
     final nextPaused = !state.isPaused;
-    state = state.copyWith(isPaused: nextPaused);
 
     if (nextPaused) {
+      _ticker?.cancel();
       NotificationService.instance.cancelRestTimerAlarm();
-    } else if (state.exerciseName != null) {
-      NotificationService.instance.scheduleRestTimerAlarm(
-        secondsFromNow: state.remainingSeconds,
-        exerciseName: state.exerciseName!,
-      );
+      state = state.copyWith(isPaused: true);
+    } else {
+      final resumedEnd =
+          DateTime.now().add(Duration(seconds: state.remainingSeconds));
+      state = state.copyWith(isPaused: false, targetEndTime: resumedEnd);
+      if (state.exerciseName != null) {
+        NotificationService.instance.scheduleRestTimerAlarm(
+          secondsFromNow: state.remainingSeconds,
+          exerciseName: state.exerciseName!,
+        );
+      }
+      _startTicker();
     }
   }
 
@@ -131,4 +180,5 @@ class RestTimerNotifier extends Notifier<RestTimerState> {
 }
 
 final restTimerProvider =
-    NotifierProvider<RestTimerNotifier, RestTimerState>(RestTimerNotifier.new);
+    NotifierProvider<RestTimerNotifier, RestTimerState>(
+        RestTimerNotifier.new);

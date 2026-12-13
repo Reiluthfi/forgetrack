@@ -11,7 +11,7 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
 
   static const int _restTimerNotificationId = 1001;
-  static const String _channelId = 'gym_rest_timer_channel';
+  static const String _channelId = 'gym_rest_timer_alarm_v2';
   static const String _channelName = 'Rest Timer Alarm';
 
   Future<void> init() async {
@@ -28,30 +28,33 @@ class NotificationService {
     await androidImpl?.requestExactAlarmsPermission();
   }
 
-  Future<void> scheduleRestTimerAlarm({
-    required int secondsFromNow,
-    required String exerciseName,
-  }) async {
-    if (secondsFromNow <= 0) return;
-
-    await cancelRestTimerAlarm();
-
-    final scheduledTime = tz.TZDateTime.now(tz.local)
-        .add(Duration(seconds: secondsFromNow));
-
+  NotificationDetails _buildDetails() {
     final androidDetails = AndroidNotificationDetails(
       _channelId,
       _channelName,
       channelDescription: 'Notifikasi saat waktu istirahat antar set selesai',
       importance: Importance.max,
-      priority: Priority.high,
+      priority: Priority.max,
       playSound: true,
       enableVibration: true,
-      vibrationPattern: Int64List.fromList([0, 400, 200, 400]),
+      vibrationPattern: Int64List.fromList([0, 500, 200, 500]),
+      audioAttributesUsage: AudioAttributesUsage.alarm,
       category: AndroidNotificationCategory.alarm,
+      fullScreenIntent: true,
     );
+    return NotificationDetails(android: androidDetails);
+  }
 
-    final details = NotificationDetails(android: androidDetails);
+  Future<void> scheduleRestTimerAlarm({
+    required int secondsFromNow,
+    required String exerciseName,
+  }) async {
+    if (secondsFromNow <= 0) return;
+    await cancelRestTimerAlarm();
+
+    final scheduledTime = tz.TZDateTime.now(tz.local)
+        .add(Duration(seconds: secondsFromNow));
+    final details = _buildDetails();
 
     try {
       await _plugin.zonedSchedule(
@@ -65,7 +68,6 @@ class NotificationService {
             UILocalNotificationDateInterpretation.absoluteTime,
       );
     } catch (_) {
-      // Fallback ke inexact jika izin exact alarm ditolak pengguna
       await _plugin.zonedSchedule(
         _restTimerNotificationId,
         'Waktu Istirahat Selesai!',
@@ -77,6 +79,18 @@ class NotificationService {
             UILocalNotificationDateInterpretation.absoluteTime,
       );
     }
+  }
+
+  Future<void> showImmediateRestFinished({
+    required String exerciseName,
+  }) async {
+    await cancelRestTimerAlarm();
+    await _plugin.show(
+      _restTimerNotificationId,
+      'Waktu Istirahat Selesai!',
+      'Lanjut set berikutnya: $exerciseName',
+      _buildDetails(),
+    );
   }
 
   Future<void> cancelRestTimerAlarm() async {
