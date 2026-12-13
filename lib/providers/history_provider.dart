@@ -29,3 +29,28 @@ final weeklyMuscleVolumeProvider = FutureProvider<MuscleSetMap>((ref) async {
   ref.watch(historyProvider);
   return DatabaseHelper.instance.getWeeklyWorkingSetsByMuscle();
 });
+
+final weeklyMuscleSetsProvider =
+    FutureProvider<Map<String, int>>((ref) async {
+  final sessions = await ref.watch(historyProvider.future);
+  final cutoff = DateTime.now().subtract(const Duration(days: 7));
+  final Map<String, int> counts = {
+    'Chest': 0,
+    'Back': 0,
+    'Legs': 0,
+    'Shoulders': 0,
+    'Arms': 0,
+    'Core': 0,
+  };
+
+  for (final session in sessions) {
+    final dt = session.completedAt ?? session.startedAt;
+    if (dt.isBefore(cutoff)) continue;
+    for (final ex in session.exercises) {
+      final workingSets =
+          ex.sets.where((s) => s.isCompleted && s.setType != 'Warm-up').length;
+      counts[ex.muscleGroup] = (counts[ex.muscleGroup] ?? 0) + workingSets;
+    }
+  }
+  return counts;
+});

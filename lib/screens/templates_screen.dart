@@ -35,22 +35,22 @@ class TemplatesScreen extends ConsumerWidget {
         error: (e, _) => Center(child: Text('Error memuat template: $e')),
         data: (templates) {
           if (templates.isEmpty) {
-            return Center(
+            return const Center(
               child: Padding(
-                padding: const EdgeInsets.all(24),
+                padding: EdgeInsets.all(24),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.list_alt_rounded,
+                    Icon(Icons.list_alt_rounded,
                         size: 56, color: Colors.white24),
-                    const SizedBox(height: 12),
-                    const Text(
+                    SizedBox(height: 12),
+                    Text(
                       'Belum ada Workout Template',
                       style:
                           TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
                     ),
-                    const SizedBox(height: 6),
-                    const Text(
+                    SizedBox(height: 6),
+                    Text(
                       'Tap tombol "+ Template Baru" di bawah untuk membuat jadwal latihan Anda.',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: Colors.white54),
@@ -113,12 +113,26 @@ class TemplatesScreen extends ConsumerWidget {
                       ],
                       const SizedBox(height: 10),
                       ...tpl.exercises.map((ex) {
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
+                        final hasSuperset = ex.supersetGroup != null &&
+                            ex.supersetGroup!.isNotEmpty;
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 5),
+                          padding: hasSuperset
+                              ? const EdgeInsets.only(left: 8)
+                              : EdgeInsets.zero,
+                          decoration: hasSuperset
+                              ? const BoxDecoration(
+                                  border: Border(
+                                    left: BorderSide(
+                                      color: AppTheme.accentAmber,
+                                      width: 2.5,
+                                    ),
+                                  ),
+                                )
+                              : null,
                           child: Row(
                             children: [
-                              if (ex.supersetGroup != null &&
-                                  ex.supersetGroup!.isNotEmpty)
+                              if (hasSuperset)
                                 Container(
                                   margin: const EdgeInsets.only(right: 6),
                                   padding: const EdgeInsets.symmetric(
@@ -160,7 +174,7 @@ class TemplatesScreen extends ConsumerWidget {
                       const SizedBox(height: 14),
                       SizedBox(
                         width: double.infinity,
-                        child: OutlinedButton.icon(
+                        child: FilledButton.icon(
                           onPressed: () async {
                             HapticFeedback.mediumImpact();
                             await ref
@@ -168,14 +182,8 @@ class TemplatesScreen extends ConsumerWidget {
                                 .startFromTemplate(tpl);
                             onStartWorkoutNavigate?.call();
                           },
-                          icon: const Icon(Icons.play_arrow_rounded,
-                              color: AppTheme.accentCyan),
-                          label: const Text(
-                            'Mulai Latihan dengan Template Ini',
-                            style: TextStyle(
-                                color: AppTheme.accentCyan,
-                                fontWeight: FontWeight.w700),
-                          ),
+                          icon: const Icon(Icons.play_arrow_rounded),
+                          label: const Text('Quick Start Rutin Ini'),
                         ),
                       ),
                     ],
@@ -246,7 +254,8 @@ class _TemplateEditorSheet extends ConsumerStatefulWidget {
       _TemplateEditorSheetState();
 }
 
-class _TemplateEditorSheetState extends ConsumerState<_TemplateEditorSheet> {
+class _TemplateEditorSheetState
+    extends ConsumerState<_TemplateEditorSheet> {
   late TextEditingController _nameCtrl;
   late TextEditingController _descCtrl;
   late List<TemplateExercise> _exercises;
@@ -266,6 +275,16 @@ class _TemplateEditorSheetState extends ConsumerState<_TemplateEditorSheet> {
     _nameCtrl.dispose();
     _descCtrl.dispose();
     super.dispose();
+  }
+
+  void _moveExercise(int index, int delta) {
+    final target = index + delta;
+    if (target < 0 || target >= _exercises.length) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      final item = _exercises.removeAt(index);
+      _exercises.insert(target, item);
+    });
   }
 
   @override
@@ -386,6 +405,21 @@ class _TemplateEditorSheetState extends ConsumerState<_TemplateEditorSheet> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               IconButton(
+                                tooltip: 'Geser Atas',
+                                icon: const Icon(Icons.keyboard_arrow_up,
+                                    size: 20),
+                                onPressed:
+                                    i > 0 ? () => _moveExercise(i, -1) : null,
+                              ),
+                              IconButton(
+                                tooltip: 'Geser Bawah',
+                                icon: const Icon(Icons.keyboard_arrow_down,
+                                    size: 20),
+                                onPressed: i < _exercises.length - 1
+                                    ? () => _moveExercise(i, 1)
+                                    : null,
+                              ),
+                              IconButton(
                                 icon: const Icon(Icons.edit_outlined, size: 19),
                                 onPressed: () => _openExerciseDialog(
                                   editIndex: i,
@@ -420,12 +454,12 @@ class _TemplateEditorSheetState extends ConsumerState<_TemplateEditorSheet> {
   }) async {
     final nameCtrl =
         TextEditingController(text: existingEx?.exerciseName ?? '');
-    final setsCtrl = TextEditingController(
-        text: (existingEx?.targetSets ?? 3).toString());
+    final setsCtrl =
+        TextEditingController(text: (existingEx?.targetSets ?? 3).toString());
     final repsCtrl =
         TextEditingController(text: existingEx?.targetRepRange ?? '8-12');
-    final restCtrl = TextEditingController(
-        text: (existingEx?.restSeconds ?? 90).toString());
+    final restCtrl =
+        TextEditingController(text: (existingEx?.restSeconds ?? 90).toString());
     final supersetCtrl =
         TextEditingController(text: existingEx?.supersetGroup ?? '');
     final noteCtrl =
@@ -480,8 +514,7 @@ class _TemplateEditorSheetState extends ConsumerState<_TemplateEditorSheet> {
                         .map((e) =>
                             DropdownMenuItem(value: e.id, child: Text(e.name)))
                         .toList(),
-                    onChanged: (v) =>
-                        setDialogState(() => selectedEqId = v),
+                    onChanged: (v) => setDialogState(() => selectedEqId = v),
                   ),
                 ],
                 const SizedBox(height: 10),
@@ -540,8 +573,7 @@ class _TemplateEditorSheetState extends ConsumerState<_TemplateEditorSheet> {
                   title: const Text('Unilateral (x2 Volume)',
                       style: TextStyle(fontSize: 14)),
                   value: isUnilateral,
-                  onChanged: (v) =>
-                      setDialogState(() => isUnilateral = v),
+                  onChanged: (v) => setDialogState(() => isUnilateral = v),
                 ),
               ],
             ),
