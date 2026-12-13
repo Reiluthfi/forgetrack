@@ -1,9 +1,12 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'screens/placeholder_home_screen.dart';
+import 'screens/main_navigation_screen.dart';
+import 'services/notification_service.dart';
+import 'theme/app_theme.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await NotificationService.instance.init();
   runApp(const ProviderScope(child: GymTrackerApp()));
 }
 
@@ -15,17 +18,8 @@ class GymTrackerApp extends StatelessWidget {
     return MaterialApp(
       title: 'Gym Tracker Offline',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF0F1115),
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF00E5FF),
-          brightness: Brightness.dark,
-          surface: const Color(0xFF161920),
-        ),
-      ),
-      home: const PlaceholderHomeScreen(),
+      theme: AppTheme.darkTheme,
+      home: const MainNavigationScreen(),
     );
   }
 }
