@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/equipment_model.dart';
@@ -260,7 +260,7 @@ class _SmartWeightCalculatorSheetState
                           runSpacing: 8,
                           alignment: WrapAlignment.center,
                           children: [
-                            for (final delta in [-10.0, -5.0, -2.5, -1.25, 1.25, 2.5, 5.0, 10.0])
+                            for (final delta in [-10.0, -5.0, - 0.25, -1.25, 1.25, 2.5, 5.0, 10.0])
                               SizedBox(
                                 height: 48,
                                 child: OutlinedButton(
