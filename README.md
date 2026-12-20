@@ -2,7 +2,7 @@
 
 Aplikasi pencatat latihan beban (*strength training*), kalkulator piringan barbel, serta pelacak progres tubuh berbasis **Flutter** yang dirancang **100% Offline-First** menggunakan penyimpanan lokal SQLite. Dibangun agar responsif, anti-drift saat timer berjalan di latar belakang, dan nyaman digunakan langsung di ruang gym tanpa ketergantungan koneksi internet.
 
-> **Versi Saat Ini:** `v1.0.0-beta.1`
+> **Versi Saat Ini:** `v1.0.0-beta.2`
 
 ---
 
@@ -93,9 +93,6 @@ test/
 
 ## 🗺️ Future Works (Rencana Pengembangan)
 
-* [ ] **Grafik Progres Strength per Gerakan:** Visualisasi tren kenaikan beban maksimal dan estimasi *1RM* dari waktu ke waktu untuk setiap jenis gerakan.
-* [ ] **Katalog Gerakan & Filter Otot Bawaan:** Pustaka gerakan lengkap dengan pencarian cepat, filter kelompok otot, dan dukungan pembuatan gerakan kustom yang tersimpan otomatis.
 * [ ] **Mode Timer Interval (EMOM / AMRAP / Tabata):** Penambahan timer khusus untuk latihan *conditioning* maupun *circuit training*.
-* [ ] **Kalkulator Warm-Up Sets Otomatis:** Generator bertahap (*ramp-up sets* 50%, 70%, 85%) sebelum masuk ke *working weight* utama.
 * [ ] **Pencatatan RPE / RIR:** Kolom opsional *Rate of Perceived Exertion* atau *Reps in Reserve* di setiap set untuk manajemen kelelahan (*fatigue tracking*).
 * [ ] **Perbandingan Foto Progres Tubuh:** Lampiran foto progres lokal yang tersimpan privat di perangkat untuk membandingkan perubahan fisik antar tanggal *check-in*.
