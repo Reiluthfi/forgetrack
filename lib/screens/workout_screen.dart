@@ -1,3 +1,8 @@
+import '../widgets/warmup_calculator_sheet.dart';
+import '../widgets/exercise_progress_chart_sheet.dart';
+import '../widgets/exercise_catalog_sheet.dart';
+import '../providers/weight_step_provider.dart';
+import '../widgets/custom_weight_picker_sheet.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,7 +16,6 @@ import '../providers/target_provider.dart';
 import '../providers/template_provider.dart';
 import '../services/wakelock_service.dart';
 import '../theme/app_theme.dart';
-import '../widgets/smart_weight_calculator_sheet.dart';
 
 class WorkoutScreen extends ConsumerStatefulWidget {
   const WorkoutScreen({super.key});
@@ -23,6 +27,8 @@ class WorkoutScreen extends ConsumerStatefulWidget {
 class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
   Timer? _sessionClock;
   int _elapsedSeconds = 0;
+  bool _isTimerRunning = false;
+  int? _lastSessionId;
 
   @override
   void initState() {
@@ -30,10 +36,16 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
     _sessionClock = Timer.periodic(const Duration(seconds: 1), (_) {
       final session = ref.read(activeSessionProvider).value?.session;
       if (session != null && mounted) {
-        setState(() {
-          _elapsedSeconds =
-              DateTime.now().difference(session.startedAt).inSeconds;
-        });
+        if (_lastSessionId != session.id) {
+          _lastSessionId = session.id;
+          _elapsedSeconds = 0;
+          _isTimerRunning = false;
+        }
+        if (_isTimerRunning) {
+          setState(() {
+            _elapsedSeconds++;
+          });
+        }
       }
     });
   }
@@ -74,10 +86,12 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
           return _buildIdleStartScreen(context);
         }
 
-        final liveElapsed =
-            DateTime.now().difference(session.startedAt).inSeconds;
-        final displaySec =
-            _elapsedSeconds > liveElapsed ? _elapsedSeconds : liveElapsed;
+        if (_lastSessionId != session.id) {
+          _lastSessionId = session.id;
+          _elapsedSeconds = 0;
+          _isTimerRunning = false;
+        }
+        final displaySec = _elapsedSeconds;
 
         return Scaffold(
           appBar: AppBar(
@@ -87,6 +101,23 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
               overflow: TextOverflow.ellipsis,
             ),
             actions: [
+              IconButton(
+                tooltip: _isTimerRunning ? 'Jeda Timer Workout' : 'Mulai Timer Workout',
+                icon: Icon(
+                  _isTimerRunning
+                      ? Icons.pause_circle_filled_rounded
+                      : Icons.play_circle_fill_rounded,
+                  color: _isTimerRunning
+                      ? AppTheme.accentAmber
+                      : AppTheme.accentGreen,
+                ),
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  setState(() {
+                    _isTimerRunning = !_isTimerRunning;
+                  });
+                },
+              ),
               IconButton(
                 tooltip: 'Layar Tetap Menyala (WakeLock)',
                 icon: Icon(
@@ -354,6 +385,44 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
                     ],
                   ),
                 ),
+                IconButton(
+                  tooltip: 'Kalkulator Warm-Up',
+                  icon: const Icon(
+                    Icons.local_fire_department_rounded,
+                    color: Colors.orangeAccent,
+                  ),
+                  onPressed: () async {
+                    HapticFeedback.selectionClick();
+                    final initialW = ex.sets.isNotEmpty
+                        ? ex.sets
+                            .map((s) => s.weightKg)
+                            .reduce((a, b) => a > b ? a : b)
+                        : 60.0;
+                    final plan = await showWarmupCalculatorSheet(
+                      context: context,
+                      exerciseName: ex.exerciseName,
+                      initialWorkingWeightKg: initialW,
+                    );
+                    if (plan == null || plan.isEmpty) return;
+                    await notifier.addWarmupSets(
+                      exIdx,
+                      plan
+                          .map((p) => (weightKg: p.weightKg, reps: p.reps))
+                          .toList(),
+                    );
+                  },
+                ),
+                IconButton(
+                  tooltip: 'Grafik Progres',
+                  icon: const Icon(
+                    Icons.show_chart_rounded,
+                    color: AppTheme.accentCyan,
+                  ),
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    openExerciseProgressChartFromDb(context, ex.exerciseName);
+                  },
+                ),
                 FilterChip(
                   label: const Text('x2 Uni', style: TextStyle(fontSize: 12)),
                   selected: ex.isUnilateral,
@@ -587,7 +656,7 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
                         ),
                       ),
 
-                      // Berat Stepper (-2.5 / Nilai / +2.5 + Kalkulator)
+                      // Berat Stepper (- 0.25 / Nilai / + 0.25 + Kalkulator)
                       Expanded(
                         flex: 3,
                         child: Row(
@@ -601,29 +670,25 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
                                   exIdx,
                                   sIdx,
                                   weightKg:
-                                      (st.weightKg - 2.5).clamp(0.0, 999.0),
+                                      (st.weightKg - ref.read(weightStepProvider)).clamp(0.0, 999.0),
                                 );
                               },
                             ),
                             InkWell(
-                              onTap: () {
-                                showModalBottomSheet(
+                              onTap: () async {
+                                final newWeight =
+                                    await showCustomWeightPickerSheet(
                                   context: context,
-                                  isScrollControlled: true,
-                                  backgroundColor: AppTheme.surface,
-                                  builder: (_) => SmartWeightCalculatorSheet(
-                                    initialWeightKg: st.weightKg,
-                                    initialEquipmentId: ex.equipmentId,
-                                    onApply: (newWeight, newEqId) {
-                                      notifier.updateSetValues(exIdx, sIdx,
-                                          weightKg: newWeight);
-                                      if (newEqId != null) {
-                                        notifier.updateExerciseEquipment(
-                                            exIdx, newEqId);
-                                      }
-                                    },
-                                  ),
+                                  initialWeightKg: st.weightKg,
+                                  title: ex.exerciseName,
                                 );
+                                if (newWeight != null) {
+                                  notifier.updateSetValues(
+                                    exIdx,
+                                    sIdx,
+                                    weightKg: newWeight,
+                                  );
+                                }
                               },
                               child: Padding(
                                 padding:
@@ -644,7 +709,7 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
                                 notifier.updateSetValues(
                                   exIdx,
                                   sIdx,
-                                  weightKg: st.weightKg + 2.5,
+                                  weightKg: st.weightKg + ref.read(weightStepProvider),
                                 );
                               },
                             ),
@@ -881,73 +946,17 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
   }
 
   Future<void> _showAddExerciseDialog(BuildContext context) async {
-    final nameCtrl = TextEditingController();
-    String muscle = 'Chest';
-    int? selectedEqId;
-    final eqList = ref.read(equipmentProvider).value?.equipmentList ?? [];
-    if (eqList.isNotEmpty) selectedEqId = eqList.first.id;
+    final picked = await showExerciseCatalogSheet(context);
+    if (picked == null) return;
 
-    await showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) => AlertDialog(
-          backgroundColor: AppTheme.surface,
-          title: const Text('Tambah Latihan'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(labelText: 'Nama Gerakan'),
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                initialValue: muscle,
-                decoration: const InputDecoration(labelText: 'Kelompok Otot'),
-                items: const ['Chest', 'Back', 'Legs', 'Shoulders', 'Arms', 'Core']
-                    .map((m) => DropdownMenuItem(value: m, child: Text(m)))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) setState(() => muscle = v);
-                },
-              ),
-              if (eqList.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                DropdownButtonFormField<int>(
-                  initialValue: selectedEqId,
-                  decoration: const InputDecoration(labelText: 'Bar / Mesin'),
-                  items: eqList
-                      .map((e) =>
-                          DropdownMenuItem(value: e.id, child: Text(e.name)))
-                      .toList(),
-                  onChanged: (v) => setState(() => selectedEqId = v),
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Batal'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                if (nameCtrl.text.trim().isEmpty) return;
-                await ref
-                    .read(activeSessionProvider.notifier)
-                    .addExerciseToSession(
-                      exerciseName: nameCtrl.text,
-                      muscleGroup: muscle,
-                      equipmentId: selectedEqId,
-                    );
-                if (ctx.mounted) Navigator.pop(ctx);
-              },
-              child: const Text('Tambah'),
-            ),
-          ],
-        ),
-      ),
-    );
+    final eqList = ref.read(equipmentProvider).value?.equipmentList ?? [];
+    final defaultEqId = eqList.isNotEmpty ? eqList.first.id : null;
+
+    await ref.read(activeSessionProvider.notifier).addExerciseToSession(
+          exerciseName: picked.name,
+          muscleGroup: picked.muscleGroup,
+          equipmentId: defaultEqId,
+        );
   }
 
   Future<void> _confirmFinishWorkout(
