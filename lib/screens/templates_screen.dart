@@ -1,3 +1,4 @@
+import '../widgets/exercise_catalog_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -481,12 +482,30 @@ class _TemplateEditorSheetState
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.menu_book_rounded, size: 18),
+                    label: const Text('Pilih dari Katalog Gerakan'),
+                    onPressed: () async {
+                      final picked = await showExerciseCatalogSheet(ctx);
+                      if (picked != null) {
+                        setDialogState(() {
+                          nameCtrl.text = picked.name;
+                          muscle = picked.muscleGroup;
+                        });
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(height: 10),
                 TextField(
                   controller: nameCtrl,
                   decoration: const InputDecoration(labelText: 'Nama Gerakan'),
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
+                  key: ValueKey(muscle),
                   initialValue: muscle,
                   decoration:
                       const InputDecoration(labelText: 'Kelompok Otot'),
