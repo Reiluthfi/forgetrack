@@ -1,3 +1,4 @@
+import '../widgets/warmup_calculator_sheet.dart';
 import '../widgets/exercise_progress_chart_sheet.dart';
 import '../widgets/exercise_catalog_sheet.dart';
 import '../providers/weight_step_provider.dart';
@@ -26,6 +27,8 @@ class WorkoutScreen extends ConsumerStatefulWidget {
 class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
   Timer? _sessionClock;
   int _elapsedSeconds = 0;
+  bool _isTimerRunning = false;
+  int? _lastSessionId;
 
   @override
   void initState() {
@@ -33,10 +36,16 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
     _sessionClock = Timer.periodic(const Duration(seconds: 1), (_) {
       final session = ref.read(activeSessionProvider).value?.session;
       if (session != null && mounted) {
-        setState(() {
-          _elapsedSeconds =
-              DateTime.now().difference(session.startedAt).inSeconds;
-        });
+        if (_lastSessionId != session.id) {
+          _lastSessionId = session.id;
+          _elapsedSeconds = 0;
+          _isTimerRunning = false;
+        }
+        if (_isTimerRunning) {
+          setState(() {
+            _elapsedSeconds++;
+          });
+        }
       }
     });
   }
@@ -77,10 +86,12 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
           return _buildIdleStartScreen(context);
         }
 
-        final liveElapsed =
-            DateTime.now().difference(session.startedAt).inSeconds;
-        final displaySec =
-            _elapsedSeconds > liveElapsed ? _elapsedSeconds : liveElapsed;
+        if (_lastSessionId != session.id) {
+          _lastSessionId = session.id;
+          _elapsedSeconds = 0;
+          _isTimerRunning = false;
+        }
+        final displaySec = _elapsedSeconds;
 
         return Scaffold(
           appBar: AppBar(
@@ -90,6 +101,23 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
               overflow: TextOverflow.ellipsis,
             ),
             actions: [
+              IconButton(
+                tooltip: _isTimerRunning ? 'Jeda Timer Workout' : 'Mulai Timer Workout',
+                icon: Icon(
+                  _isTimerRunning
+                      ? Icons.pause_circle_filled_rounded
+                      : Icons.play_circle_fill_rounded,
+                  color: _isTimerRunning
+                      ? AppTheme.accentAmber
+                      : AppTheme.accentGreen,
+                ),
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  setState(() {
+                    _isTimerRunning = !_isTimerRunning;
+                  });
+                },
+              ),
               IconButton(
                 tooltip: 'Layar Tetap Menyala (WakeLock)',
                 icon: Icon(
@@ -356,6 +384,33 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen> {
                       ),
                     ],
                   ),
+                ),
+                IconButton(
+                  tooltip: 'Kalkulator Warm-Up',
+                  icon: const Icon(
+                    Icons.local_fire_department_rounded,
+                    color: Colors.orangeAccent,
+                  ),
+                  onPressed: () async {
+                    HapticFeedback.selectionClick();
+                    final initialW = ex.sets.isNotEmpty
+                        ? ex.sets
+                            .map((s) => s.weightKg)
+                            .reduce((a, b) => a > b ? a : b)
+                        : 60.0;
+                    final plan = await showWarmupCalculatorSheet(
+                      context: context,
+                      exerciseName: ex.exerciseName,
+                      initialWorkingWeightKg: initialW,
+                    );
+                    if (plan == null || plan.isEmpty) return;
+                    await notifier.addWarmupSets(
+                      exIdx,
+                      plan
+                          .map((p) => (weightKg: p.weightKg, reps: p.reps))
+                          .toList(),
+                    );
+                  },
                 ),
                 IconButton(
                   tooltip: 'Grafik Progres',

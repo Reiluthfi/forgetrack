@@ -322,6 +322,39 @@ class ActiveSessionNotifier extends AsyncNotifier<ActiveSessionState> {
     state = AsyncData(currentState!.copyWith(session: saved));
   }
 
+Future<void> addWarmupSets(
+    int exerciseIndex,
+    List<({double weightKg, int reps})> plans,
+  ) async {
+    final currentState = state.value;
+    final current = currentState?.session;
+    if (current == null || plans.isEmpty) return;
+
+    final ex = current.exercises[exerciseIndex];
+    final startNum = ex.sets.length + 1;
+
+    final newSets = List.generate(plans.length, (i) {
+      final p = plans[i];
+      return WorkoutSet(
+        sessionExerciseId: ex.id ?? 0,
+        setNumber: startNum + i,
+        weightKg: p.weightKg,
+        reps: p.reps,
+        setType: 'Warm-up',
+      );
+    });
+
+    final updatedExercises = [...current.exercises];
+    updatedExercises[exerciseIndex] = ex.copyWith(
+      sets: [...ex.sets, ...newSets],
+    );
+
+    final saved = await DatabaseHelper.instance.persistSession(
+      current.copyWith(exercises: updatedExercises),
+    );
+    state = AsyncData(currentState!.copyWith(session: saved));
+  }
+  
   Future<void> removeSet(int exerciseIndex, int setIndex) async {
     final currentState = state.value;
     final current = currentState?.session;
